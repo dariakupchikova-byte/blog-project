@@ -1,0 +1,4 @@
+    Blocking waiting for file lock on build directory
+    Checking serde_json v1.0.157
+    Checking wasm-bindgen v0.2.131
+    Checking serde v1.0.230

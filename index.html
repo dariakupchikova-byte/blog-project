@@ -1,0 +1,332 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Blog WASM Client</title>
+  <style>
+    body {
+      font-family: system-ui, -apple-system, sans-serif;
+      max-width: 780px;
+      margin: 32px auto;
+      padding: 0 16px;
+      line-height: 1.5;
+      color: #222;
+    }
+    .box {
+      border: 1px solid #ddd;
+      border-radius: 8px;
+      padding: 16px;
+      margin-bottom: 20px;
+      background: #fafafa;
+    }
+    .row {
+      display: flex;
+      gap: 16px;
+      flex-wrap: wrap;
+    }
+    .row > form {
+      flex: 1;
+      min-width: 260px;
+    }
+    input, textarea {
+      width: 100%;
+      box-sizing: border-box;
+      margin-bottom: 10px;
+      padding: 8px;
+      border: 1px solid #ccc;
+      border-radius: 4px;
+    }
+    button {
+      padding: 8px 14px;
+      border: none;
+      border-radius: 4px;
+      background: #2563eb;
+      color: #fff;
+      cursor: pointer;
+    }
+    button.secondary {
+      background: #64748b;
+    }
+    button.danger {
+      background: #dc2626;
+    }
+    .post {
+      border: 1px solid #e2e8f0;
+      border-radius: 8px;
+      padding: 14px;
+      margin-bottom: 12px;
+      background: #fff;
+    }
+    .post-title {
+      margin: 0 0 6px 0;
+      cursor: pointer;
+    }
+    .meta {
+      font-size: 0.85em;
+      color: #666;
+      margin-bottom: 8px;
+    }
+    .actions {
+      display: flex;
+      gap: 8px;
+      margin-top: 10px;
+    }
+    #status-msg {
+      padding: 10px;
+      margin-bottom: 16px;
+      border-radius: 6px;
+      display: none;
+    }
+    #status-msg.error {
+      display: block;
+      background: #fee2e2;
+      color: #991b1b;
+    }
+    #status-msg.ok {
+      display: block;
+      background: #dcfce7;
+      color: #166534;
+    }
+    .hidden {
+      display: none;
+    }
+  </style>
+</head>
+<body>
+  <header class="box" style="display:flex; justify-content:space-between; align-items:center;">
+    <div>
+      <strong>Статус:</strong> <span id="auth-status">Не авторизован</span>
+    </div>
+    <button id="logout-btn" class="secondary hidden" type="button">Выйти</button>
+  </header>
+
+  <div id="status-msg"></div>
+
+  <section id="auth-section" class="box">
+    <div class="row">
+      <form id="login-form">
+        <h3>Вход</h3>
+        <input id="login-username" type="text" placeholder="Username" required />
+        <input id="login-password" type="password" placeholder="Password" required />
+        <button type="submit">Войти</button>
+      </form>
+
+      <form id="register-form">
+        <h3>Регистрация</h3>
+        <input id="reg-username" type="text" placeholder="Username" required />
+        <input id="reg-email" type="email" placeholder="Email" required />
+        <input id="reg-password" type="password" placeholder="Password (мин. 6 символов)" required />
+        <button type="submit">Зарегистрироваться</button>
+      </form>
+    </div>
+  </section>
+
+  <section id="create-section" class="box hidden">
+    <h3>Новый пост</h3>
+    <form id="create-post-form">
+      <input id="post-title" type="text" placeholder="Заголовок" required />
+      <textarea id="post-content" rows="4" placeholder="Текст поста" required></textarea>
+      <button type="submit">Опубликовать</button>
+    </form>
+  </section>
+
+  <section>
+    <h2>Посты</h2>
+    <div id="posts-container">Загрузка...</div>
+  </section>
+
+  <script type="module">
+    import init, { BlogApp } from "./blog-wasm/pkg/blog_wasm.js";
+
+    let app;
+
+    function notify(text, isError = false) {
+      const el = document.getElementById("status-msg");
+      el.textContent = text;
+      el.className = isError ? "error" : "ok";
+    }
+
+    function updateAuthUI() {
+      const authed = app.is_authenticated();
+      const uid = app.current_user_id();
+
+      document.getElementById("auth-status").textContent = authed
+        ? `Авторизован (ID: ${uid ?? "?"})`
+        : "Не авторизован";
+
+      document.getElementById("logout-btn").classList.toggle("hidden", !authed);
+      document.getElementById("auth-section").classList.toggle("hidden", authed);
+      document.getElementById("create-section").classList.toggle("hidden", !authed);
+    }
+
+    async function editPost(post) {
+      const newTitle = prompt("Новый заголовок:", post.title);
+      if (newTitle === null) return;
+      const newContent = prompt("Новый текст:", post.content);
+      if (newContent === null) return;
+
+      if (!newTitle.trim() || !newContent.trim()) {
+        notify("Заголовок и текст не могут быть пустыми", true);
+        return;
+      }
+
+      try {
+        await app.update_post(BigInt(post.id), newTitle, newContent);
+        notify("Пост обновлён");
+        await renderPosts();
+      } catch (err) {
+        notify(String(err), true);
+      }
+    }
+
+    async function removePost(id) {
+      if (!confirm("Удалить этот пост?")) return;
+      try {
+        await app.delete_post(BigInt(id));
+        notify("Пост удалён");
+        await renderPosts();
+      } catch (err) {
+        notify(String(err), true);
+      }
+    }
+
+    async function renderPosts() {
+      const container = document.getElementById("posts-container");
+      try {
+        const data = await app.load_posts();
+        const posts = data.posts || [];
+        const currentUid = app.current_user_id();
+
+        if (posts.length === 0) {
+          container.innerHTML = "<p>Постов пока нет.</p>";
+          return;
+        }
+
+        container.innerHTML = "";
+        for (const post of posts) {
+          const card = document.createElement("article");
+          card.className = "post";
+
+          const isAuthor = app.is_authenticated() && currentUid !== undefined && Number(currentUid) === Number(post.author_id);
+
+
+          const titleEl = document.createElement("h3");
+          titleEl.className = "post-title";
+          titleEl.textContent = post.title;
+          if (isAuthor) {
+            titleEl.title = "Нажмите, чтобы редактировать";
+            titleEl.addEventListener("click", () => editPost(post));
+          }
+
+          const metaEl = document.createElement("div");
+          metaEl.className = "meta";
+          metaEl.textContent = `Автор ID: ${post.author_id} | Создан: ${new Date(post.created_at).toLocaleString()}`;
+
+          const contentEl = document.createElement("p");
+          contentEl.textContent = post.content;
+
+          card.append(titleEl, metaEl, contentEl);
+
+          if (isAuthor) {
+            const actions = document.createElement("div");
+            actions.className = "actions";
+
+            const editBtn = document.createElement("button");
+            editBtn.type = "button";
+            editBtn.className = "secondary";
+            editBtn.textContent = "Редактировать";
+            editBtn.addEventListener("click", () => editPost(post));
+
+            const delBtn = document.createElement("button");
+            delBtn.type = "button";
+            delBtn.className = "danger";
+            delBtn.textContent = "Удалить";
+            delBtn.addEventListener("click", () => removePost(post.id));
+
+            actions.append(editBtn, delBtn);
+            card.append(actions);
+          }
+
+          container.append(card);
+        }
+      } catch (err) {
+        container.innerHTML = `<p style="color:#991b1b;">Ошибка загрузки: ${String(err)}</p>`;
+      }
+    }
+
+    async function bootstrap() {
+      await init();
+      app = new BlogApp("http://127.0.0.1:8080");
+      updateAuthUI();
+      await renderPosts();
+
+      document.getElementById("login-form").addEventListener("submit", async (e) => {
+        e.preventDefault();
+        const username = document.getElementById("login-username").value;
+        const password = document.getElementById("login-password").value;
+        if (!username.trim() || !password) {
+          notify("Заполните логин и пароль", true);
+          return;
+        }
+        try {
+          await app.login(username, password);
+          e.target.reset();
+          updateAuthUI();
+          notify("Вход выполнен успешно");
+          await renderPosts();
+        } catch (err) {
+          notify(String(err), true);
+        }
+      });
+
+      document.getElementById("register-form").addEventListener("submit", async (e) => {
+        e.preventDefault();
+        const username = document.getElementById("reg-username").value;
+        const email = document.getElementById("reg-email").value;
+        const password = document.getElementById("reg-password").value;
+        if (!username.trim() || !email.trim() || !password) {
+          notify("Заполните все поля регистрации", true);
+          return;
+        }
+        try {
+          await app.register(username, email, password);
+          e.target.reset();
+          updateAuthUI();
+          notify("Регистрация выполнена успешно");
+          await renderPosts();
+        } catch (err) {
+          notify(String(err), true);
+        }
+      });
+
+      document.getElementById("create-post-form").addEventListener("submit", async (e) => {
+        e.preventDefault();
+        const title = document.getElementById("post-title").value;
+        const content = document.getElementById("post-content").value;
+        if (!title.trim() || !content.trim()) {
+          notify("Заголовок и текст поста не могут быть пустыми", true);
+          return;
+        }
+        try {
+          await app.create_post(title, content);
+          e.target.reset();
+          notify("Пост опубликован");
+          await renderPosts();
+        } catch (err) {
+          notify(String(err), true);
+        }
+      });
+
+      document.getElementById("logout-btn").addEventListener("click", async () => {
+        app.logout();
+        updateAuthUI();
+        notify("Вы вышли из аккаунта");
+        await renderPosts();
+      });
+    }
+
+    bootstrap();
+  </script>
+</body>
+</html>
